@@ -4481,7 +4481,7 @@ function deleteMessage(path) {
 }
 
 // ================= звонки, голосовые, кружки =================
-const APP_VERSION = 'Версия 5 (27.12)';
+const APP_VERSION = 'Версия 6 (28.12)';
 document.querySelector('#settingsScreen .settings-section-wrap').insertAdjacentHTML('beforeend',
   `<div style="text-align:center;color:var(--text-muted);font-size:12px">${APP_VERSION}</div>`);
 
@@ -4619,6 +4619,39 @@ window.renderMessages = () => {
   });
   area.scrollTop = area.scrollHeight;
 };
+
+// ================= уведомления со звуком =================
+let audioCtx = null;
+document.addEventListener('pointerdown', () => {
+  try { audioCtx ||= new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) {}
+});
+function ding() {
+  if (!audioCtx) return;
+  [880, 1320].forEach((freq, i) => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain(), t = audioCtx.currentTime + i * 0.13;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.25);
+  });
+}
+window.showRealNotification = async (title, body) => {
+  if (!getSettings().sound) return;
+  ding();
+  navigator.vibrate?.([200, 100, 200]);
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const options = { body, icon: 'icon-192.png', tag: 'telepes-' + title, renotify: true, vibrate: [200, 100, 200] };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.showNotification(title, options);
+    else new Notification(title, options);
+  } catch (e) { console.warn(e.message); }
+};
+addRow('rowNotify', '🔔', 'Включить всплывающие уведомления', async () => {
+  if (!('Notification' in window)) return alert('Здесь уведомления не поддерживаются. Откройте сайт в Chrome.');
+  if (await Notification.requestPermission() !== 'granted') return alert('Уведомления запрещены. Разрешите их в настройках телефона или браузера.');
+  const st = getSettings(); st.sound = true; saveSettings(st); syncSoundSwitchUI();
+  showRealNotification('TelePes', 'Уведомления включены');
+});
 </script>
 
 </body>
