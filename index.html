@@ -1020,6 +1020,14 @@
     .chat-input-bar { gap: 6px !important; } .chat-input-bar .photo-btn, .chat-input-bar .send-btn { flex: 0 0 36px; width: 36px; height: 36px; padding: 0; }
     .tp-note { width: 190px; height: 190px; border-radius: 50%; object-fit: cover; background: #000; display: block; }
     .tp-voice { display: block; width: 220px; height: 40px; }
+    .call-overlay.tp-video { background: #000; }
+    #remoteVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    #localVideo { position: absolute; top: 16px; right: 16px; width: 104px; height: 150px; object-fit: cover; border-radius: 14px; z-index: 2; }
+    .call-overlay .call-top, .call-overlay .call-controls { position: relative; z-index: 1; }
+    .call-overlay.tp-video .call-avatar { display: none; }
+    .call-overlay.tp-video .call-top { text-shadow: 0 1px 4px #000; margin-right: 110px; }
+    .msg-meta span.tp-read { color: #38d0ff; font-weight: 700; } .msg-meta span.tp-unread { color: #fff; }
+    .center.muted.on { color: var(--green); }
   </style>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
@@ -2539,7 +2547,7 @@
     if (!peer) return alert('Пользователь не найден');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return alert('Браузер не поддерживает микрофон');
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: window.tpVideoCall ? { facingMode: 'user' } : false });
     } catch (err) {
       alert('Доступ к микрофону отклонён. Разрешите доступ к микрофону.');
       return;
@@ -3027,7 +3035,7 @@
     if (!currentUser) return;
     if (data.type === 'CALL_OFFER' && data.to === currentUser.normPhone) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-      try { localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false }); }
+      try { localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: window.tpVideoCall ? { facingMode: 'user' } : false }); }
       catch (err) { alert('Входящий звонок: разрешите доступ к микрофону.'); return; }
       callPeerNorm = data.from; callIsMuted = false; callStartedAt = Date.now();
       const peer = data.fromUser || getUsers()[data.from] || { name: 'Пользователь', avatar: '👤' };
@@ -3155,7 +3163,7 @@ function toList(val) {
   return Object.entries(val || {}).filter(([id]) => safeId(id)).map(([id, m]) => ({
     id, from: str(m.from, 40), text: str(m.text, 4000), image: isJpeg(m.image) ? m.image : null, gift: str(m.gift, 20), sticker: str(m.sticker, 10), edited: m.edited === true, mtype: m.mtype === 'video' ? 'video' : 'audio', media: /^data:(audio|video)\/(webm|mp4|ogg);base64,[A-Za-z0-9+\/=]+$/.test(m.media) ? m.media : null,
     timestamp: str(m.timestamp, 30),
-    reactions: Object.fromEntries(Object.entries(m.reactions || {}).map(([e, u]) => [e, Object.keys(u)]))
+    readBy: Object.keys(m.reactions?._read || {}), reactions: Object.fromEntries(Object.entries(m.reactions || {}).filter(([e]) => e !== '_read').map(([e, u]) => [e, Object.keys(u)]))
   })).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 }
 
@@ -3235,7 +3243,7 @@ async function start(uid) {
     data.fromUser = mem.users[sig.from];
     if (!data.fromUser) return;
     if (data.type === 'CALL_OFFER') {
-      if (callPeerNorm || !confirm('Звонок от ' + data.fromUser.name + '. Ответить?')) {
+      if (callPeerNorm || !confirm((data.offer?.sdp?.includes('m=video') ? 'Видеозвонок от ' : 'Звонок от ') + data.fromUser.name + '. Ответить?')) {
         broadcastUpdate({ type: 'CALL_END', from: me, to: sig.from });
         return;
       }
@@ -3478,7 +3486,7 @@ const giftList = val => Object.entries(val || {}).map(([id, g]) => ({ id, from: 
 const giftsHtml = list => list.length
   ? `<div class="gift-grid">${list.map(x => `<div class="gift-cell"><b>${x.g.icon}</b>от ${esc(mem.users[x.from]?.name || '...')}</div>`).join('')}</div>`
   : '<div class="muted center" style="margin-top:12px">Подарков пока нет</div>';
-const statusText = uid => online[uid] ? 'в сети' : 'не в сети';
+const statusText = uid => online[uid] ? 'в сети' : 'был недавно';
 
 // ---------- поиск пользователя по юзернейму ----------
 function userPicker(boxId, onPick) {
@@ -3631,6 +3639,7 @@ function drawStatus() {
   const peer = peerOf(activeChatKey), u = mem.users[peer];
   if (!u) return;
   $('chatScreenStatus').textContent = `${statusText(peer)} • ${u.username}`;
+  $('chatScreenStatus').style.color = online[peer] ? 'var(--green)' : 'var(--text-muted)';
   $('chatScreenName').innerHTML = buildDisplayName(u);
   $('chatScreenAvatar').innerHTML = renderAvatarHtml(u.avatar, u.name[0]);
 }
@@ -4481,7 +4490,7 @@ function deleteMessage(path) {
 }
 
 // ================= звонки, голосовые, кружки =================
-const APP_VERSION = 'Версия 6 (28.12)';
+const APP_VERSION = 'Версия 7 (28.12)';
 document.querySelector('#settingsScreen .settings-section-wrap').insertAdjacentHTML('beforeend',
   `<div style="text-align:center;color:var(--text-muted);font-size:12px">${APP_VERSION}</div>`);
 
@@ -4652,6 +4661,104 @@ addRow('rowNotify', '🔔', 'Включить всплывающие уведо�
   const st = getSettings(); st.sound = true; saveSettings(st); syncSoundSwitchUI();
   showRealNotification('TelePes', 'Уведомления включены');
 });
+
+// ================= видеозвонки и прочитанные сообщения =================
+$('callOverlay').insertAdjacentHTML('afterbegin',
+  '<video id="remoteVideo" autoplay muted playsinline class="hidden"></video><video id="localVideo" autoplay muted playsinline class="hidden"></video>');
+$('callMuteBtn').insertAdjacentHTML('afterend', '<button class="call-btn hidden" id="flipBtn" title="Сменить камеру">🔄</button>');
+$('callBtnInChat').insertAdjacentHTML('beforebegin', '<button class="back-btn hidden" id="videoBtn" title="Видеозвонок">🎥</button>');
+let facing = 'user';
+
+$('videoBtn').onclick = async () => {
+  const peer = peerOf(activeChatKey);
+  if (!peer || callPeerNorm) return;
+  window.tpVideoCall = true;
+  await startCallWithUser(peer);
+};
+const callBeforeVideo = window.startCallFromCurrentChat;
+window.startCallFromCurrentChat = () => { window.tpVideoCall = false; return callBeforeVideo(); };
+
+function showLocalVideo() {
+  const on = Boolean(localStream?.getVideoTracks().length);
+  $('localVideo').classList.toggle('hidden', !on);
+  $('flipBtn').classList.toggle('hidden', !on);
+  $('callOverlay').classList.toggle('tp-video', on);
+  if (on) $('localVideo').srcObject = localStream;
+}
+const peerBeforeVideo = window.createPeerConnection;
+window.createPeerConnection = peer => {
+  peerBeforeVideo(peer);
+  showLocalVideo();
+  pc.addEventListener('track', e => {
+    if (e.track.kind !== 'video') return;
+    $('remoteVideo').srcObject = e.streams[0];
+    $('remoteVideo').classList.remove('hidden');
+    $('remoteVideo').play().catch(() => {});
+  });
+};
+const endBefore = window.endCall;
+window.endCall = silent => {
+  endBefore(silent);
+  for (const id of ['remoteVideo', 'localVideo']) { $(id).srcObject = null; $(id).classList.add('hidden'); }
+  $('flipBtn').classList.add('hidden');
+  $('callOverlay').classList.remove('tp-video');
+  window.tpVideoCall = false; facing = 'user';
+};
+$('flipBtn').onclick = async () => {
+  const sender = pc?.getSenders().find(s => s.track?.kind === 'video');
+  const old = localStream?.getVideoTracks()[0];
+  if (!sender || !old) return;
+  const next = facing === 'user' ? 'environment' : 'user';
+  old.stop(); // многие телефоны не открывают вторую камеру, пока занята первая
+  let track;
+  try { track = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: next } })).getVideoTracks()[0]; facing = next; }
+  catch (e) { track = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } })).getVideoTracks()[0]; }
+  if (!localStream) return track.stop();
+  await sender.replaceTrack(track);
+  localStream.removeTrack(old); localStream.addTrack(track);
+  showLocalVideo();
+};
+const signalBeforeVideo = window.handleIncomingWebRtcSignal;
+window.handleIncomingWebRtcSignal = async data => {
+  if (data.type === 'CALL_OFFER') window.tpVideoCall = Boolean(data.offer?.sdp?.includes('m=video'));
+  await signalBeforeVideo(data);
+};
+
+// ---------- галочки: белые = не прочитано, синие = прочитано ----------
+const marked = new Set();
+function markRead() {
+  const key = activeChatKey;
+  if (!key || !me || document.hidden || $('chatScreen').classList.contains('hidden')) return;
+  if (key.startsWith('fav:') || key.startsWith('telepes:')) return;
+  const changes = {};
+  for (const m of mem.chats[key]?.messages || []) {
+    const id = key + '/' + m.id;
+    if (m.from === me || m.readBy?.includes(me) || marked.has(id)) continue;
+    marked.add(id);
+    changes[`${m.id}/reactions/_read/${me}`] = true;
+  }
+  if (Object.keys(changes).length) update(R(pathFor(key)), changes).catch(e => console.warn(e.message));
+}
+const videoButtonState = () => $('videoBtn').classList.toggle('hidden', $('callBtnInChat').classList.contains('hidden'));
+const renderBeforeRead = window.renderMessages;
+window.renderMessages = () => {
+  renderBeforeRead();
+  const area = $('messagesArea');
+  (mem.chats[activeChatKey]?.messages || []).forEach((m, i) => {
+    const tick = [...(area.children[i]?.querySelectorAll('.msg-meta span') || [])].find(s => s.textContent === '✓✓');
+    if (tick) tick.className = m.readBy?.some(u => u !== m.from) ? 'tp-read' : 'tp-unread';
+  });
+  videoButtonState();
+  // чат становится видимым чуть позже отрисовки
+  setTimeout(markRead, 0);
+};
+const openBeforeV7 = window.openChatScreen;
+window.openChatScreen = key => {
+  $('chatScreenStatus').style.color = '';
+  openBeforeV7(key);
+  videoButtonState();
+};
+document.addEventListener('visibilitychange', markRead);
 </script>
 
 </body>
