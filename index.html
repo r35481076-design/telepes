@@ -1003,6 +1003,8 @@
     .tp-emoji { display: inline-block; animation: tpPulse 1.2s ease-in-out infinite; }
     @keyframes tpPulse { 50% { transform: scale(1.35) rotate(12deg); } }
   </style>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
 </head>
 <body>
 
@@ -2634,7 +2636,7 @@
       const last = msgs.length ? msgs[msgs.length - 1] : null;
       items.push({
         key: chKey, titleHtml: '📢 ' + escapeHtml(ch.name),
-        preview: last ? (last.text || '📷 Фото') : (ch.desc || 'Канал создан'),
+        preview: last ? (last.text || (last.gift ? '🎁 Подарок' : '📷 Фото')) : (ch.desc || 'Канал создан'),
         time: last ? last.timestamp : ch.createdAt,
         avatarClass: 'avatar-channel', avatarContent: ch.avatar || '📢',
         sortTime: last ? new Date(last.timestamp).getTime() : new Date(ch.createdAt).getTime()
@@ -2662,7 +2664,7 @@
       const last = msgs.length ? msgs[msgs.length - 1] : null;
       items.push({
         key: pairKey, titleHtml: buildDisplayName(u),
-        preview: last ? (last.text || '📷 Фото') : `${u.username || ''} • ${u.phone}`,
+        preview: last ? (last.text || (last.gift ? '🎁 Подарок' : '📷 Фото')) : `${u.username || ''} • ${u.phone}`,
         time: last ? last.timestamp : new Date().toISOString(),
         avatarClass: 'avatar-purple', avatarContent: u.avatar || u.name[0],
         sortTime: last ? new Date(last.timestamp).getTime() : 0
@@ -3096,7 +3098,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, deleteUser }
   from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js';
-import { getDatabase, ref, onValue, onChildAdded, set, update, remove, push, get }
+import { getDatabase, ref, onValue, onChildAdded, set, update, remove, push, get, onDisconnect, increment }
   from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-database.js';
 
 const app = initializeApp({
@@ -3133,7 +3135,7 @@ function rebuildUsers() {
 
 function toList(val) {
   return Object.entries(val || {}).filter(([id]) => safeId(id)).map(([id, m]) => ({
-    id, from: str(m.from, 40), text: str(m.text, 4000), image: isJpeg(m.image) ? m.image : null,
+    id, from: str(m.from, 40), text: str(m.text, 4000), image: isJpeg(m.image) ? m.image : null, gift: str(m.gift, 20),
     timestamp: str(m.timestamp, 30),
     reactions: Object.fromEntries(Object.entries(m.reactions || {}).map(([e, u]) => [e, Object.keys(u)]))
   })).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
@@ -3164,7 +3166,7 @@ function watchChat(key) {
     mem.chats[key] = { messages: list };
     const last = list[list.length - 1];
     if (!first && list.length > old && last.from !== me) {
-      showRealNotification(mem.users[last.from]?.name || 'TelePes', last.text || '📷 Фото');
+      showRealNotification(mem.users[last.from]?.name || 'TelePes', last.text || (last.gift ? '🎁 Подарок' : '📷 Фото'));
     }
     first = false;
     refresh();
@@ -3223,9 +3225,10 @@ async function start(uid) {
     handleIncomingWebRtcSignal(data);
   }));
 
+  startFeatures();
+  tpStart();
   enterMainScreen('chats');
   document.getElementById('unreadBadge').classList.add('hidden');
-  tpStart();
 }
 
 onAuthStateChanged(auth, user => {
@@ -3281,6 +3284,7 @@ document.getElementById('aReg').onclick = async () => {
 
 window.logout = async () => {
   if (!confirm('Выйти из аккаунта?')) return;
+  await remove(R(`presence/${me}/${TAB}`)).catch(() => {});
   await signOut(auth);
   location.reload();
 };
@@ -3400,6 +3404,321 @@ window.copyInviteLink = () => {
   alert('Скопировано:\n' + text);
 };
 
+// ================= ПОДАРКИ, ЗВЁЗДЫ, ПРОФИЛИ, СТАТУС =================
+const GIFTS = [
+  ['bear','🧸','Мишка',50],['heart','💝','Сердце',15],['box','🎁','Коробка',25],['rose','🌹','Роза',25],
+  ['cake','🎂','Торт',50],['flowers','💐','Букет',50],['rocket','🚀','Ракета',50],['cup','🏆','Кубок',100],
+  ['ring','💍','Кольцо',100],['diamond','💎','Алмаз',100],['champagne','🍾','Шампанское',50],['santa','🎅','Санта',483],
+  ['cocoa','☕','Какао',338],['sparkler','🎇','Огонёк',338],['candy','🍭','Конфета',338],['sock','🧦','Носок',338],
+  ['cookie','🍪','Печенье',338],['bells','🔔','Колокольчики',627],['love','💖','Любовь',338],['tree','🎄','Ёлка',338],
+  ['globe','🔮','Волшебный шар',483]
+].map(([id, icon, name, price]) => ({ id, icon, name, price }));
+const gift = id => GIFTS.find(g => g.id === id);
+const $ = id => document.getElementById(id);
+const esc = v => escapeHtml(String(v ?? ''));
+const fmt = n => Number(n || 0).toLocaleString('ru-RU');
+const TAB = Math.random().toString(36).slice(2, 10);
+
+let stars = 0, notices = [], online = {}, myGifts = [], profileUid = null, profileGifts = [], profileOff = null, connected = false;
+
+document.head.insertAdjacentHTML('beforeend', `<style>
+.sheet{position:absolute;inset:0;z-index:50;background:var(--bg-main);overflow-y:auto;padding:14px 16px 40px;animation:sheetUp .35s cubic-bezier(.2,.8,.2,1) both}
+@keyframes sheetUp{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
+#giftSheet{z-index:55} #sendSheet,#zSheet{z-index:58}
+.gift-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.gift-cell{background:var(--bg-panel);border:0;border-radius:16px;padding:12px 4px;text-align:center;color:var(--text-main);cursor:pointer;font-size:12px}
+.gift-cell b{display:block;font-size:46px;line-height:1.3}
+.star-pill{display:inline-block;margin-top:6px;padding:3px 10px;border-radius:12px;background:rgba(240,170,40,.18);color:#e8a320;font-weight:600}
+.gift-card{text-align:center;padding:6px 10px;min-width:190px}
+.gift-card b{display:block;font-size:64px;line-height:1.3}
+.gift-card button{margin-top:10px;border:0;border-radius:18px;padding:8px 22px;background:rgba(255,255,255,.18);color:inherit;font-weight:600;cursor:pointer}
+.big-av{width:104px;height:104px;border-radius:50%;margin:6px auto 10px;background:var(--accent-purple);display:flex;align-items:center;justify-content:center;font-size:44px;color:#fff;overflow:hidden}
+.big-av img{width:100%;height:100%;object-fit:cover}
+.center{text-align:center}.muted{color:var(--text-muted);font-size:13px}.on{color:var(--accent-blue)}
+.pick{display:flex;gap:10px;align-items:center;width:100%;margin-top:8px;padding:11px 14px;border:1px solid transparent;border-radius:14px;background:var(--bg-panel);color:var(--text-main);text-align:left;cursor:pointer}
+.pick.sel{border-color:var(--accent-red)}
+.sheet .input-field{margin-top:10px}.sheet .btn{margin-top:12px}
+</style>`);
+
+['profileSheet','starsSheet','giftSheet','sendSheet','zSheet'].forEach(id =>
+  $('app').insertAdjacentHTML('beforeend', `<div id="${id}" class="sheet hidden"></div>`));
+const head = (sheet, title) => `<button class="back-btn" data-close="${sheet}">←</button> <b>${title}</b>`;
+function openSheet(id, html) { $(id).innerHTML = html; $(id).classList.remove('hidden'); $(id).scrollTop = 0; }
+function closeSheet(id) {
+  $(id).classList.add('hidden');
+  if (id === 'profileSheet') { profileOff?.(); profileOff = null; profileUid = null; }
+}
+$('app').addEventListener('click', e => {
+  const c = e.target.closest('[data-close]');
+  if (c) closeSheet(c.dataset.close);
+});
+
+const giftList = val => Object.entries(val || {}).map(([id, g]) => ({ id, from: str(g.from, 40), g: gift(g.gift), t: str(g.timestamp, 30) }))
+  .filter(x => x.g).sort((a, b) => b.t.localeCompare(a.t));
+const giftsHtml = list => list.length
+  ? `<div class="gift-grid">${list.map(x => `<div class="gift-cell"><b>${x.g.icon}</b>от ${esc(mem.users[x.from]?.name || '...')}</div>`).join('')}</div>`
+  : '<div class="muted center" style="margin-top:12px">Подарков пока нет</div>';
+const statusText = uid => online[uid] ? 'в сети' : 'не в сети';
+
+// ---------- поиск пользователя по юзернейму ----------
+function userPicker(boxId, onPick) {
+  const box = $(boxId);
+  box.innerHTML = `<input class="input-field" placeholder="Поиск по @юзернейму" autocapitalize="off"><div></div>`;
+  const [input, list] = box.children;
+  let chosen = null;
+  const draw = () => {
+    const q = input.value.trim().toLowerCase().replace(/^@/, '');
+    const found = Object.values(mem.users).filter(u => chosen ? u.normPhone === chosen
+      : q && u.username.toLowerCase().includes(q)).slice(0, 8);
+    list.innerHTML = found.map(u => `<button class="pick ${chosen ? 'sel' : ''}" data-uid="${u.normPhone}">
+      <span>${esc(u.username)}</span><span class="muted">${esc(u.name)}${u.normPhone === me ? ' (это вы)' : ''}</span></button>`).join('')
+      || (q ? '<div class="muted" style="margin-top:8px">Никого не найдено</div>' : '');
+    list.querySelectorAll('[data-uid]').forEach(b => b.onclick = () => {
+      chosen = b.dataset.uid;
+      input.value = mem.users[chosen].username;
+      draw(); onPick(chosen);
+    });
+  };
+  input.oninput = () => { chosen = null; onPick(null); draw(); };
+  return uid => { chosen = uid; input.value = mem.users[uid]?.username || ''; draw(); onPick(uid); };
+}
+
+// ---------- магазин и отправка подарка ----------
+const gridHtml = () => `<div class="gift-grid">${GIFTS.map(g =>
+  `<button class="gift-cell" data-gift="${g.id}"><b>${g.icon}</b>${g.name}<br><span class="star-pill">⭐ ${g.price}</span></button>`).join('')}</div>`;
+const bindGrid = (root, to) => root.querySelectorAll('[data-gift]').forEach(b => b.onclick = () => openSend(b.dataset.gift, to));
+
+function openMarket(to) {
+  openSheet('giftSheet', `${head('giftSheet', 'Подарки')}<div class="center star-pill" style="display:block">Баланс: ⭐ ${fmt(stars)}</div>${gridHtml()}`);
+  bindGrid($('giftSheet'), to);
+}
+
+function openSend(giftId, preset) {
+  const g = gift(giftId);
+  let to = null, busy = false;
+  openSheet('sendSheet', `${head('sendSheet', 'Кому подарить')}
+    <div class="gift-card"><b>${g.icon}</b>${g.name}<br><span class="star-pill">⭐ ${g.price}</span></div>
+    <button class="btn btn-secondary" id="toSelf">Подарить себе</button><div id="sendWho"></div>
+    <input class="input-field" id="wish" maxlength="200" placeholder="Пожелание (можно не писать)">
+    <button class="btn" id="sendGo">Подарить</button>
+    <div class="muted center" style="margin-top:8px">На балансе: ⭐ ${fmt(stars)}</div>`);
+  const pick = userPicker('sendWho', uid => { to = uid; });
+  if (preset) pick(preset);
+  $('toSelf').onclick = () => pick(me);
+  $('sendGo').onclick = async () => {
+    if (busy) return;
+    if (!to) return alert('Выберите получателя: введите юзернейм и нажмите на него');
+    if (stars < g.price) return alert(`Не хватает звёзд. Нужно ${g.price}, у вас ${stars}.`);
+    busy = true;
+    const id = push(R('gifts/' + to)).key;
+    const now = new Date().toISOString();
+    const chat = to === me ? 'fav/' + me : 'dm/' + [me, to].sort().join('__');
+    const data = {
+      ['wallet/' + me + '/stars']: increment(-g.price),
+      ['wallet/' + me + '/last']: id,
+      [`gifts/${to}/${id}`]: { gift: g.id, price: g.price, from: me, timestamp: now },
+      [`${chat}/${id}`]: { from: me, to, gift: g.id, text: $('wish').value.trim(), timestamp: now }
+    };
+    if (to !== me) { data[`inbox/${me}/${to}`] = true; data[`inbox/${to}/${me}`] = true; }
+    try {
+      await update(ref(db), data);
+      closeSheet('sendSheet'); closeSheet('giftSheet'); closeSheet('profileSheet'); closeSheet('starsSheet');
+      alert('Подарок отправлен! 🎉');
+    } catch (e) { alert('Не удалось подарить: ' + e.message); busy = false; }
+  };
+}
+
+// ---------- мои звёзды и подарки ----------
+function drawStars() {
+  if ($('starsSheet').classList.contains('hidden')) return;
+  $('starsSheet').innerHTML = `${head('starsSheet', 'Мои звёзды и подарки')}
+    <div class="gift-card"><b>⭐</b><span style="font-size:30px;font-weight:700">${fmt(stars)}</span><div class="muted">ваш баланс звёзд</div></div>
+    <b>Мои подарки</b>${giftsHtml(myGifts)}<div style="margin-top:22px"><b>Купить подарок</b></div>${gridHtml()}`;
+  bindGrid($('starsSheet'));
+}
+window.openStars = () => { closeChatScreen(); switchTab('settings'); openSheet('starsSheet', ''); drawStars(); };
+
+// ---------- выдача звёзд по паролю ----------
+function openZ() {
+  openSheet('zSheet', `${head('zSheet', "Получить 'Zвe'")}
+    <input class="input-field" id="zCode" type="password" inputmode="numeric" placeholder="Пароль">
+    <button class="btn" id="zOk">Войти</button>`);
+  $('zOk').onclick = async () => {
+    try { await set(R('adminAuth/' + me), $('zCode').value.trim()); }
+    catch (e) { return alert('Неверный пароль'); }
+    openGrant();
+  };
+}
+function openGrant() {
+  let to = null, busy = false;
+  openSheet('zSheet', `${head('zSheet', 'Подарить звёзды')}<div id="zWho"></div>
+    <input class="input-field" id="zSum" type="number" inputmode="numeric" min="10" max="1000000" placeholder="Сумма от 10 до 1 000 000">
+    <button class="btn" id="zDone">Готово</button>`);
+  userPicker('zWho', uid => { to = uid; });
+  $('zDone').onclick = async () => {
+    const amount = Number($('zSum').value);
+    if (busy) return;
+    if (!to) return alert('Введите юзернейм и нажмите на него');
+    if (!Number.isInteger(amount) || amount < 10 || amount > 1000000) return alert('Сумма: целое число от 10 до 1 000 000');
+    busy = true;
+    try {
+      await update(ref(db), {
+        ['wallet/' + to + '/stars']: increment(amount),
+        [`notices/${to}/${push(R('notices/' + to)).key}`]: { amount, timestamp: new Date().toISOString() }
+      });
+      alert(`Отправлено ⭐ ${fmt(amount)} пользователю ${mem.users[to].username}`);
+      closeSheet('zSheet');
+    } catch (e) { alert('Не удалось: ' + e.message); busy = false; }
+  };
+}
+
+// ---------- профиль другого пользователя ----------
+function drawProfile() {
+  const u = mem.users[profileUid];
+  if (!u) return;
+  $('profileSheet').innerHTML = `${head('profileSheet', 'Профиль')}
+    <div class="big-av">${renderAvatarHtml(u.avatar, u.name[0])}</div>
+    <div class="center" style="font-size:21px;font-weight:700">${buildDisplayName(u)}</div>
+    <div class="center muted ${online[profileUid] ? 'on' : ''}">${statusText(profileUid)}</div>
+    <div class="center" style="margin-top:6px">${esc(u.username)}</div>
+    <div class="center muted">${esc(u.bio)}</div>
+    ${profileUid === me ? '' : '<button class="btn" id="pChat">💬 Чат</button><button class="btn btn-secondary" id="pCall">📞 Звонок</button>'}
+    <button class="btn btn-secondary" id="pGift">🎁 Отправить подарок</button>
+    <div style="margin-top:18px"><b>Подарки</b></div>${giftsHtml(profileGifts)}`;
+  const uid = profileUid;
+  $('pGift').onclick = () => openMarket(uid);
+  if (uid !== me) {
+    $('pChat').onclick = async () => {
+      closeSheet('profileSheet');
+      await update(R('inbox'), { [`${me}/${uid}`]: true });
+      openChatScreen(getPairKeyForUsers(me, uid));
+    };
+    $('pCall').onclick = () => { closeSheet('profileSheet'); startCallWithUser(uid); };
+  }
+}
+window.openProfile = uid => {
+  if (!mem.users[uid]) return;
+  profileOff?.();
+  profileUid = uid; profileGifts = [];
+  openSheet('profileSheet', '');
+  drawProfile();
+  profileOff = onValue(R('gifts/' + uid), s => { profileGifts = giftList(s.val()); drawProfile(); });
+};
+const peerOf = key => key && key.startsWith('user:') ? key.slice(5).split('__').find(x => x !== me) : null;
+
+// ---------- статус в чате ----------
+function drawStatus() {
+  const peer = peerOf(activeChatKey), u = mem.users[peer];
+  if (!u) return;
+  $('chatScreenStatus').textContent = `${statusText(peer)} • ${u.username}`;
+  $('chatScreenName').innerHTML = buildDisplayName(u);
+  $('chatScreenAvatar').innerHTML = renderAvatarHtml(u.avatar, u.name[0]);
+}
+const liveRedraw = () => { drawStatus(); if (profileUid) drawProfile(); };
+
+const baseOpen = window.openChatScreen;
+window.openChatScreen = key => {
+  if (!key.startsWith('telepes:')) {
+    baseOpen(key);
+    if (peerOf(key)) { $('editCurrentChatBtn').classList.add('hidden'); drawStatus(); }
+    return;
+  }
+  activeChatKey = key; activeChatType = 'system';
+  $('chatScreenAvatar').innerHTML = '🐾';
+  $('chatScreenName').innerHTML = 'TelePes <span class="verified-mark">✓</span>';
+  $('chatScreenStatus').textContent = 'официальный чат разработчика';
+  $('callBtnInChat').classList.add('hidden');
+  $('editCurrentChatBtn').classList.add('hidden');
+  document.querySelector('.chat-input-bar').classList.add('hidden');
+  $('chatScreen').classList.remove('hidden');
+  renderMessages();
+};
+const openHeader = () => { const p = peerOf(activeChatKey); if (p) openProfile(p); };
+window.openCurrentChatEditOrInfo = (orig => () => peerOf(activeChatKey) ? openHeader() : orig())(window.openCurrentChatEditOrInfo);
+$('chatScreenAvatar').onclick = openHeader;
+
+const baseRender = window.renderMessages;
+window.renderMessages = () => {
+  const area = $('messagesArea');
+  if (activeChatKey?.startsWith('telepes:')) {
+    area.innerHTML = notices.map(n => `<div class="msg-wrap in"><div class="msg-bubble msg-in"><div class="gift-card">
+      <b>🎁</b><div style="font-weight:700">С успешной покупкой!</div>
+      <div style="font-size:20px;font-weight:700;margin:6px 0">⭐ ${fmt(n.amount)} звёзд</div>
+      <div class="muted">Используйте звёзды, чтобы дарить подарки в TelePes.</div>
+      <button onclick="openStars()">Посмотреть</button></div>
+      <div class="msg-meta"><span>${formatTime(n.timestamp)}</span></div></div></div>`).join('');
+    area.scrollTop = area.scrollHeight;
+    return;
+  }
+  baseRender();
+  const msgs = mem.chats[activeChatKey]?.messages || [];
+  msgs.forEach((m, i) => {
+    const g = gift(m.gift), bubble = area.children[i]?.firstElementChild;
+    if (!g || !bubble) return;
+    bubble.firstElementChild?.tagName === 'DIV' && m.text && bubble.firstElementChild.remove();
+    bubble.insertAdjacentHTML('afterbegin', `<div class="gift-card"><b>${g.icon}</b><div style="font-weight:700">Подарок: ${g.name}</div>
+      <span class="star-pill">⭐ ${g.price}</span>${m.text ? `<div style="margin-top:8px">${esc(m.text)}</div>` : ''}</div>`);
+  });
+  area.scrollTop = area.scrollHeight;
+};
+
+const baseList = window.renderContactsList;
+window.renderContactsList = () => {
+  baseList();
+  const list = $('chatList');
+  list.querySelectorAll('.chat-item').forEach(item => {
+    const key = (item.getAttribute('onclick') || '').match(/'(user:[^']+)'/)?.[1];
+    if (key) item.querySelector('.chat-avatar').onclick = e => { e.stopPropagation(); openProfile(peerOf(key)); };
+  });
+  const last = notices[notices.length - 1];
+  const q = ($('searchInput')?.value || '').toLowerCase();
+  if (!last || (q && !'telepes'.includes(q))) return;
+  list.insertAdjacentHTML('afterbegin', `<div class="chat-item" onclick="openChatByKey('telepes:${me}')">
+    <div class="chat-avatar avatar-purple">🐾</div><div class="chat-content"><div class="chat-header-line">
+    <div class="chat-title">TelePes <span class="verified-mark">✓</span></div><div class="chat-time">${formatDateShort(last.timestamp)}</div></div>
+    <div class="chat-preview">С успешной покупкой!</div></div></div>`);
+};
+
+// ---------- пункты в настройках ----------
+const row = (icon, label, id) => `<div class="settings-row" id="${id}"><div class="settings-row-left"><span class="settings-icon">${icon}</span>
+  <span class="settings-label">${label}</span></div><span class="settings-chevron">›</span></div>`;
+document.querySelector('#settingsScreen .settings-card').insertAdjacentHTML('afterbegin',
+  row('🎁', 'Подарки', 'rowGifts') + row('⭐', 'Мои звёзды и подарки', 'rowStars') + row('🌟', "Получить 'Zвe'", 'rowZ'));
+$('rowGifts').onclick = () => openMarket();
+$('rowStars').onclick = () => { openSheet('starsSheet', ''); drawStars(); };
+$('rowZ').onclick = openZ;
+$('profileBioDisplay').insertAdjacentHTML('afterend', '<div id="myGiftsBox" style="padding:0 16px"></div>');
+const drawMine = () => { $('myGiftsBox').innerHTML = myGifts.length ? giftsHtml(myGifts) : ''; drawStars(); };
+
+// ---------- подключение к базе после входа ----------
+function setPresence(on) {
+  if (!me || !connected) return;
+  const r = R(`presence/${me}/${TAB}`);
+  if (on) onDisconnect(r).remove().then(() => set(r, true)).catch(() => {});
+  else remove(r).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => setPresence(!document.hidden));
+window.addEventListener('pagehide', () => setPresence(false));
+window.addEventListener('pageshow', () => setPresence(!document.hidden));
+
+function startFeatures() {
+  listen('.info/connected', v => { connected = !!v; setPresence(!document.hidden); });
+  listen('presence', v => { online = v || {}; liveRedraw(); });
+  listen('users', () => { liveRedraw(); drawMine(); });
+  listen('wallet/' + me + '/stars', v => { stars = Number(v) || 0; drawStars(); });
+  listen('gifts/' + me, v => { myGifts = giftList(v); drawMine(); });
+  let first = true;
+  listen('notices/' + me, v => {
+    const next = Object.values(v || {}).map(n => ({ amount: Number(n.amount) || 0, timestamp: str(n.timestamp, 30) }))
+      .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    if (!first && next.length > notices.length) showRealNotification('TelePes', 'С успешной покупкой!');
+    first = false; notices = next;
+    refresh();
+  });
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
 // ================= TelePes Premium =================
 const PLANS = [['3 дня Premium', 3, 0], ['1 месяц Premium', 0, 1], ['3 месяца Premium', 0, 3],
   ['6 месяцев Premium', 0, 6], ['12 месяцев Premium', 0, 12], ['24 месяца Premium', 0, 24]];
@@ -3412,7 +3731,6 @@ const BOT_BUTTONS = [
 let premium = {}, perks = {}, threads = {};
 const isOperator = () => (currentUser?.username || '').toLowerCase() === '@roman1';
 const hasPremium = (id = me) => Number(premium[id]?.until) > Date.now();
-const $ = id => document.getElementById(id);
 
 function toast(text, onClick) {
   const t = document.createElement('div');
@@ -3441,21 +3759,21 @@ function addRow(id, icon, label, fn) {
 }
 addRow('rowPremium', '💎', 'TelePes Premium', () => openBot());
 addRow('rowPerks', '✨', 'Мои функции Premium', () => openPerks());
-addRow('rowGrant', '🎁', 'Выдать PR', () => openGrant());
+addRow('rowGrant', '🎁', 'Выдать PR', () => openPr());
 $('rowPerks').classList.add('hidden');
 
 // ---------- выдача Premium (код проверяет сервер Firebase) ----------
-function openGrant() {
+function openPr() {
   tpModal(`<h3>Выдать PR</h3>
     <input id="tpCode" class="input-field" type="password" inputmode="numeric" placeholder="Введите код">
     <button class="btn" id="tpCodeOk">Войти</button>`);
   $('tpCodeOk').onclick = async () => {
     try { await set(R('admins/' + me), $('tpCode').value.trim()); }
     catch (e) { return alert('Неверный код (или не обновлены правила Firebase)'); }
-    openGrantPanel();
+    openPrPanel();
   };
 }
-function openGrantPanel() {
+function openPrPanel() {
   tpModal(`<h3>Выдать TelePes Premium</h3>
     <input id="tpUser" class="input-field" placeholder="@юзернейм" autocapitalize="off">
     ${PLANS.map((p, i) => `<button class="btn" data-plan="${i}">${p[0]}</button>`).join('')}`);
