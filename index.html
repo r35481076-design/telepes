@@ -1002,6 +1002,24 @@
     .tp-toast { position: fixed; top: 12px; left: 12px; right: 12px; z-index: 8500; background: var(--accent-purple); color: #fff; padding: 12px; border-radius: 12px; font-size: 14px; }
     .tp-emoji { display: inline-block; animation: tpPulse 1.2s ease-in-out infinite; }
     @keyframes tpPulse { 50% { transform: scale(1.35) rotate(12deg); } }
+    #chatList .chat-item { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    .tp-member { display: flex; justify-content: space-between; padding: 6px 0; }
+    .tp-comment-btn { border: 0; background: none; color: var(--accent-blue); padding: 4px; font-size: 13px; }
+    .tp-author { font-size: 12px; font-weight: 700; color: var(--accent-blue); }
+    .tp-stickers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .tp-stickers button { background: none; border: 0; }
+    .tp-st { display: inline-block; font-size: 48px; line-height: 1.3; animation-duration: 1.2s; animation-iteration-count: infinite; }
+    .tp-bounce { animation-name: tpBounce; } .tp-pulse { animation-name: tpPulse; } .tp-shake { animation-name: tpShake; animation-duration: .5s; }
+    .tp-spin { animation-name: tpSpin; animation-duration: 2s; } .tp-swing { animation-name: tpSwing; }
+    @keyframes tpBounce { 50% { transform: translateY(-12px); } }
+    @keyframes tpShake { 25% { transform: translateX(-5px) rotate(-8deg); } 75% { transform: translateX(5px) rotate(8deg); } }
+    @keyframes tpSpin { to { transform: rotate(360deg); } }
+    @keyframes tpSwing { 25% { transform: rotate(18deg); } 75% { transform: rotate(-18deg); } }
+    .chat-input-bar #messageInput { min-width: 0; }
+    .tp-msg-actions { display: flex; gap: 6px; margin-top: 4px; } .tp-msg-actions button { border: 1px solid var(--border); background: var(--bg-card); color: var(--text-main); border-radius: 10px; padding: 7px 12px; font-size: 13px; }
+    .chat-input-bar { gap: 6px !important; } .chat-input-bar .photo-btn, .chat-input-bar .send-btn { flex: 0 0 36px; width: 36px; height: 36px; padding: 0; }
+    .tp-note { width: 190px; height: 190px; border-radius: 50%; object-fit: cover; background: #000; display: block; }
+    .tp-voice { display: block; width: 220px; height: 40px; }
   </style>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
@@ -3135,7 +3153,7 @@ function rebuildUsers() {
 
 function toList(val) {
   return Object.entries(val || {}).filter(([id]) => safeId(id)).map(([id, m]) => ({
-    id, from: str(m.from, 40), text: str(m.text, 4000), image: isJpeg(m.image) ? m.image : null, gift: str(m.gift, 20),
+    id, from: str(m.from, 40), text: str(m.text, 4000), image: isJpeg(m.image) ? m.image : null, gift: str(m.gift, 20), sticker: str(m.sticker, 10), edited: m.edited === true, mtype: m.mtype === 'video' ? 'video' : 'audio', media: /^data:(audio|video)\/(webm|mp4|ogg);base64,[A-Za-z0-9+\/=]+$/.test(m.media) ? m.media : null,
     timestamp: str(m.timestamp, 30),
     reactions: Object.fromEntries(Object.entries(m.reactions || {}).map(([e, u]) => [e, Object.keys(u)]))
   })).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
@@ -3153,6 +3171,7 @@ function pathFor(key) {
   if (key.startsWith('user:')) return 'dm/' + key.slice(5);
   if (key.startsWith('channel:')) return 'posts/' + key.slice(8);
   if (key.startsWith('bot:')) return 'bot/' + key.slice(4);
+  if (key.startsWith('room:')) return 'roomMsgs/' + key.slice(5);
   return 'fav/' + me;
 }
 
@@ -3165,7 +3184,7 @@ function watchChat(key) {
     const old = mem.chats[key]?.messages.length || 0;
     mem.chats[key] = { messages: list };
     const last = list[list.length - 1];
-    if (!first && list.length > old && last.from !== me) {
+    if (!first && list.length > old && last.from !== me && !hasFlag(key, 'mute')) {
       showRealNotification(mem.users[last.from]?.name || 'TelePes', last.text || (last.gift ? '🎁 Подарок' : '📷 Фото'));
     }
     first = false;
@@ -3227,6 +3246,7 @@ async function start(uid) {
 
   startFeatures();
   tpStart();
+  roomsStart();
   enterMainScreen('chats');
   document.getElementById('unreadBadge').classList.add('hidden');
 }
@@ -3956,7 +3976,7 @@ function takeThread(uid, val, operatorView) {
   if (!safeId(uid) || !val) return;
   // оператор видит ответы бота как свои сообщения
   const list = toList(val).map(m => (operatorView && m.from === 'bot' ? { ...m, from: me } : m));
-  if (!list.length) return;
+  if (!list.length) { delete mem.chats[botKey(uid)]; delete threads[uid]; return; }
   mem.chats[botKey(uid)] = { messages: list };
   threads[uid] = { at: list.at(-1).timestamp, text: list.at(-1).text };
 }
@@ -3988,6 +4008,7 @@ function tpStart() {
         if (at > newest) newest = at;
         const who = mem.users[uid]?.username || 'Пользователь';
         const text = m.interest ? `${who} интересуется Premium: ${str(m.text, 60)}` : `${who} написал боту`;
+        if (hasFlag(botKey(uid), 'mute')) continue;
         toast(text, () => openChatScreen(botKey(uid)));
         showRealNotification('TelePes Premium', text);
       }
@@ -3996,6 +4017,608 @@ function tpStart() {
     refresh();
   });
 }
+
+// ================= Закрытые каналы, группы, меню чата, стикеры =================
+let rooms = {};
+const roomSubs = {};
+const roomKey = id => 'room:' + id;
+const activeRoom = () => (activeChatKey?.startsWith('room:') ? rooms[activeChatKey.slice(5)] : null);
+
+// ---------- заглушить / архив / закрепить (запоминается на этом телефоне) ----------
+const flags = () => safeGet(localKey('flags'), {});
+const hasFlag = (key, f) => Boolean(flags()[key]?.[f]);
+function flipFlag(key, f) {
+  const all = flags();
+  all[key] = { ...all[key], [f]: all[key]?.[f] ? 0 : Date.now() };
+  safeSet(localKey('flags'), all);
+  renderContactsList();
+}
+let showArchive = false;
+
+// ---------- загрузка каналов и групп ----------
+function subscribeRoom(id) {
+  if (roomSubs[id]) return;
+  const key = roomKey(id);
+  let first = true;
+  roomSubs[id] = [
+    onValue(R('rooms/' + id), s => {
+      const v = s.val();
+      if (!v) { delete rooms[id]; return refresh(); }
+      rooms[id] = {
+        id, type: v.type === 'group' ? 'group' : 'channel', name: str(v.name, 60), desc: str(v.desc, 200),
+        avatar: avatar(v.avatar || (v.type === 'group' ? '👥' : '📢')), link: str(v.link, 32), owner: str(v.owner, 40),
+        comments: v.comments === true, createdAt: str(v.createdAt, 30),
+        members: Object.keys(v.members || {}).filter(safeId)
+      };
+      if (activeChatKey === key) drawRoomHeader();
+      const known = safeGet(localKey('rooms'), []);
+      if (!known.includes(id)) {
+        safeSet(localKey('rooms'), [...known, id]);
+        if (rooms[id].owner !== me) {
+          const text = `Вас добавили в ${rooms[id].type === 'group' ? 'группу' : 'канал'} «${rooms[id].name}»`;
+          toast(text, () => openChatScreen(key));
+          showRealNotification('TelePes', text);
+        }
+      }
+      refresh();
+    }, e => { console.warn(e.message); dropRoom(id); setTimeout(() => subscribeRoom(id), 5000); }),
+    onValue(R('roomMsgs/' + id), s => {
+      const list = toList(s.val());
+      const old = mem.chats[key]?.messages.length || 0;
+      mem.chats[key] = { messages: list };
+      const last = list.at(-1);
+      if (!first && list.length > old && last.from !== me && !hasFlag(key, 'mute'))
+        showRealNotification(rooms[id]?.name || 'TelePes', last.text || '📷 Фото');
+      first = false;
+      refresh();
+    }, e => console.warn(e.message))
+  ];
+}
+function dropRoom(id) {
+  roomSubs[id]?.forEach(off => off?.());
+  delete roomSubs[id]; delete rooms[id]; delete mem.chats[roomKey(id)];
+  if (activeChatKey === roomKey(id)) closeChatScreen();
+}
+
+// ---------- открытие чата ----------
+function drawRoomHeader() {
+  const r = activeRoom();
+  if (!r) return;
+  $('chatScreenAvatar').innerHTML = renderAvatarHtml(r.avatar, r.name[0]);
+  $('chatScreenAvatar').className = 'chat-avatar avatar-channel';
+  $('chatScreenName').textContent = r.name;
+  $('chatScreenStatus').textContent = `${r.members.length} ${r.type === 'group' ? 'участников' : 'подписчиков'} • ${r.desc}`;
+  document.querySelector('.chat-input-bar').classList.toggle('hidden', r.type === 'channel' && r.owner !== me);
+}
+const gearButton = () => {
+  const b = $('editCurrentChatBtn');
+  const isChannel = activeChatKey?.startsWith('channel:') || activeRoom();
+  b.textContent = isChannel ? '⚙️' : '✎';
+  const r = activeRoom();
+  if (r) b.classList.toggle('hidden', r.owner !== me);
+};
+const openBeforeRooms = window.openChatScreen;
+window.openChatScreen = key => {
+  if (!key.startsWith('room:')) { openBeforeRooms(key); return gearButton(); }
+  if (!rooms[key.slice(5)]) return;
+  $('tpBotBtns')?.remove();
+  activeChatKey = key; activeChatType = 'room'; reactionPickerMsgId = null;
+  $('callBtnInChat').classList.add('hidden');
+  $('editCurrentChatBtn').classList.remove('hidden');
+  drawRoomHeader(); gearButton();
+  $('chatScreen').classList.remove('hidden');
+  renderMessages();
+};
+const editBefore = window.openCurrentChatEditModal;
+window.openCurrentChatEditModal = () => (activeRoom() ? openRoomSettings() : editBefore());
+const headerBefore = window.openCurrentChatEditOrInfo;
+window.openCurrentChatEditOrInfo = () => {
+  const r = activeRoom();
+  if (!r) return headerBefore();
+  if (r.owner === me) return openRoomSettings();
+  tpModal(`<h3>${escapeHtml(r.name)}</h3><p>${escapeHtml(r.desc)}</p><p>Участников: ${r.members.length}</p>`);
+};
+
+// ---------- отправка ----------
+const pushBeforeRooms = window.pushMessageToActiveChat;
+window.pushMessageToActiveChat = async msg => {
+  const r = activeRoom();
+  if (!r) return pushBeforeRooms(msg);
+  try {
+    await set(push(R('roomMsgs/' + r.id)), { from: me, text: str(msg.text, 4000), image: msg.image || null, timestamp: new Date().toISOString() });
+  } catch (e) { alert('Не отправлено: ' + e.message); }
+};
+
+// ---------- добавление людей по юзернейму ----------
+async function findUid(raw) {
+  const name = validateAndNormalizeUsername(raw);
+  if (!name) return null;
+  return (await get(R('usernames/' + name.slice(1)))).val();
+}
+async function addMember(id, uid) {
+  await set(R(`rooms/${id}/members/${uid}`), true);
+  await set(R(`userRooms/${uid}/${id}`), true);
+}
+async function newRoom(type, name, desc, av) {
+  const node = push(R('rooms'));
+  await set(node, { type, name, desc, avatar: av, owner: me, comments: false, createdAt: new Date().toISOString(), members: { [me]: true } });
+  await set(R(`userRooms/${me}/${node.key}`), true);
+  subscribeRoom(node.key);
+  return node.key;
+}
+const openWhenReady = (id, tries = 20) => rooms[id] ? openChatScreen(roomKey(id)) : tries && setTimeout(() => openWhenReady(id, tries - 1), 200);
+
+window.createChannel = async () => {
+  const name = str($('channelNameInput').value.trim(), 60);
+  if (name.length < 2) return alert('Введите название канала');
+  try {
+    const id = await newRoom('channel', name, str($('channelDescInput').value.trim(), 200), tempChannelAvatar || '📢');
+    closeCreateChannelModal();
+    openWhenReady(id);
+  } catch (e) { alert('Не удалось. Обновите правила Firebase. ' + e.message); }
+};
+
+// ---------- создание группы ----------
+$('addMenuModal').querySelector('.btn-secondary').insertAdjacentHTML('beforebegin',
+  '<button class="btn" id="btnNewGroup" style="margin-bottom:10px;">👥 Создать группу</button>');
+$('btnNewGroup').onclick = () => { closeAddMenuModal(); groupStep1(); };
+
+function groupStep1() {
+  let av = '👥';
+  tpModal(`<h3>Новая группа</h3><div class="avatar-edit-preview" id="gAv">👥</div>
+    <input type="file" id="gFile" accept="image/*" class="hidden">
+    <button class="btn btn-secondary" id="gPick">🖼 Выбрать аватарку из галереи</button>
+    <input id="gName" class="input-field" maxlength="60" placeholder="Название группы">
+    <input id="gDesc" class="input-field" maxlength="200" placeholder="Описание группы">
+    <button class="btn" id="gNext">Продолжить</button>`);
+  $('gPick').onclick = () => $('gFile').click();
+  $('gFile').onchange = e => shrink(e, 200, url => { av = url; preview('gAv', url); });
+  $('gNext').onclick = () => {
+    const name = $('gName').value.trim(), desc = $('gDesc').value.trim();
+    if (name.length < 2) return alert('Введите название группы');
+    if (!desc) return alert('Напишите описание группы');
+    groupStep2(name, desc, av);
+  };
+}
+function groupStep2(name, desc, av) {
+  const chosen = new Map();
+  tpModal(`<h3>Кого добавить?</h3>
+    <input id="gUser" class="input-field" placeholder="@юзернейм" autocapitalize="off">
+    <button class="btn btn-secondary" id="gAdd">Добавить в список</button>
+    <div id="gList"></div><button class="btn" id="gDone">Готово</button>`);
+  const add = async () => {
+    const raw = $('gUser').value.trim();
+    if (!raw) return true;
+    const uid = await findUid(raw);
+    if (!uid || uid === me) { alert('Пользователь не найден'); return false; }
+    chosen.set(uid, validateAndNormalizeUsername(raw));
+    $('gList').textContent = [...chosen.values()].join(', ');
+    $('gUser').value = '';
+    return true;
+  };
+  $('gAdd').onclick = add;
+  $('gDone').onclick = async () => {
+    if (!(await add())) return;
+    if (!chosen.size) return alert('Добавьте хотя бы одного человека');
+    $('gDone').disabled = true;
+    try {
+      const id = await newRoom('group', name, desc, av);
+      for (const uid of chosen.keys()) await addMember(id, uid);
+      $('tpModal').remove();
+      openWhenReady(id);
+    } catch (e) { alert('Не удалось: ' + e.message); $('gDone').disabled = false; }
+  };
+}
+
+// ---------- настройки канала / группы ----------
+function openRoomSettings() {
+  const r = activeRoom();
+  if (!r || r.owner !== me) return;
+  const id = r.id, word = r.type === 'group' ? 'группы' : 'канала';
+  let av = r.avatar;
+  const linkUrl = slug => `${location.origin}${location.pathname}?c=${slug}`;
+  tpModal(`<h3>Настройки ${word}</h3>
+    <div class="avatar-edit-preview" id="rAv">${renderAvatarHtml(r.avatar, r.name[0])}</div>
+    <input type="file" id="rFile" accept="image/*" class="hidden">
+    <button class="btn btn-secondary" id="rPick">🖼 Сменить фото</button>
+    <label>Название</label><input id="rName" class="input-field" maxlength="60">
+    <label>${r.type === 'group' ? 'О группе' : 'О канале'}</label><input id="rDesc" class="input-field" maxlength="200">
+    <label>Ссылка (латиница, цифры, _)</label><input id="rLink" class="input-field" maxlength="32" autocapitalize="off">
+    ${r.link ? '<button class="btn btn-secondary" id="rCopy">🔗 Скопировать ссылку</button>' : ''}
+    ${r.type === 'channel' ? `<label><input type="checkbox" id="rComments" ${r.comments ? 'checked' : ''}> Комментарии под постами</label>` : ''}
+    <button class="btn" id="rSave">Сохранить</button>
+    <label>Добавить по юзернейму</label><input id="rUser" class="input-field" placeholder="@юзернейм" autocapitalize="off">
+    <button class="btn" id="rAdd">Добавить</button>
+    <div>${r.members.filter(u => u !== me).map(u => `<div class="tp-member"><span>${escapeHtml(mem.users[u]?.username || '...')}</span><button data-kick="${u}">✕</button></div>`).join('')}</div>`);
+  $('rName').value = r.name; $('rDesc').value = r.desc; $('rLink').value = r.link;
+  $('rPick').onclick = () => $('rFile').click();
+  $('rFile').onchange = e => shrink(e, 200, url => { av = url; preview('rAv', url); });
+  if (r.link) $('rCopy').onclick = () => { navigator.clipboard?.writeText(linkUrl(r.link)); alert('Ссылка:\n' + linkUrl(r.link)); };
+  $('rSave').onclick = async () => {
+    const name = $('rName').value.trim(), link = $('rLink').value.trim().toLowerCase();
+    if (name.length < 2) return alert('Введите название');
+    if (link && !/^[a-z0-9_]{3,32}$/.test(link)) return alert('Ссылка: от 3 до 32 символов, латиница, цифры и _');
+    try {
+      if (link !== r.link) {
+        if (link) await set(R('links/' + link), id).catch(() => { throw new Error('Эта ссылка занята'); });
+        if (r.link) await set(R('links/' + r.link), null);
+      }
+      await update(R('rooms/' + id), { name, desc: $('rDesc').value.trim(), link, avatar: av,
+        comments: Boolean($('rComments')?.checked) });
+      $('tpModal').remove();
+    } catch (e) { alert(e.message); }
+  };
+  $('rAdd').onclick = async () => {
+    try {
+      const uid = await findUid($('rUser').value);
+      if (!uid) return alert('Пользователь не найден');
+      await addMember(id, uid);
+      alert('Добавлен!');
+      $('rUser').value = '';
+    } catch (e) { alert(e.message); }
+  };
+  document.querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => {
+    if (!confirm('Удалить участника?')) return;
+    try {
+      await set(R(`userRooms/${b.dataset.kick}/${id}`), null);
+      await set(R(`rooms/${id}/members/${b.dataset.kick}`), null);
+      b.parentElement.remove();
+    } catch (e) { alert(e.message); }
+  });
+}
+
+// ---------- комментарии ----------
+let commentsOff = null;
+function openComments(roomId, postId) {
+  tpModal(`<h3>Комментарии</h3><div id="cList"></div>
+    <input id="cText" class="input-field" maxlength="1000" placeholder="Ваш комментарий">
+    <button class="btn" id="cSend">Отправить</button>`);
+  const path = `roomComments/${roomId}/${postId}`;
+  commentsOff?.();
+  commentsOff = onValue(R(path), s => {
+    if (!$('cList')) return;
+    $('cList').innerHTML = toList(s.val()).map(c => `<p><b>${escapeHtml(mem.users[c.from]?.name || '...')}:</b> ${escapeHtml(c.text)}</p>`).join('') || '<p>Пока пусто</p>';
+  });
+  $('cSend').onclick = async () => {
+    const text = $('cText').value.trim();
+    if (!text) return;
+    try { await set(push(R(path)), { from: me, text, timestamp: new Date().toISOString() }); $('cText').value = ''; }
+    catch (e) { alert(e.message); }
+  };
+}
+
+// ---------- анимированные стикеры (Premium) ----------
+const STICKERS = [['🐶', 'bounce'], ['🐾', 'pulse'], ['😂', 'shake'], ['❤️', 'pulse'], ['🔥', 'shake'], ['🎉', 'spin'],
+  ['🚀', 'bounce'], ['😎', 'swing'], ['👍', 'bounce'], ['😭', 'shake'], ['🌟', 'spin'], ['👋', 'swing']];
+const ANIMS = ['bounce', 'pulse', 'shake', 'spin', 'swing'];
+document.querySelector('.send-btn').insertAdjacentHTML('beforebegin', '<button class="photo-btn" id="stickerBtn" title="Стикеры">🎭</button>');
+$('stickerBtn').onclick = () => {
+  if (!hasPremium()) return alert('Анимированные стикеры доступны с TelePes Premium');
+  tpModal(`<h3>Стикеры</h3><div class="tp-stickers">${STICKERS.map(([e, a], i) => `<button data-st="${i}"><span class="tp-st tp-${a}">${e}</span></button>`).join('')}</div>`);
+  document.querySelectorAll('[data-st]').forEach(b => b.onclick = () => { $('tpModal').remove(); sendSticker(STICKERS[b.dataset.st]); });
+};
+async function sendSticker([emoji, anim]) {
+  const key = activeChatKey;
+  if (!key) return;
+  const msg = { from: me, text: emoji, sticker: anim, timestamp: new Date().toISOString() };
+  try {
+    if (key.startsWith('user:')) {
+      const peer = peerOf(key);
+      await update(R('inbox'), { [`${me}/${peer}`]: true, [`${peer}/${me}`]: true });
+    }
+    if (key.startsWith('bot:') && key !== botKey(me)) msg.from = 'bot';
+    await set(push(R(pathFor(key))), msg);
+  } catch (e) { alert('Не отправлено: ' + e.message); }
+}
+const perksBefore = $('rowPerks').onclick;
+$('rowPerks').onclick = () => {
+  perksBefore();
+  if (hasPremium()) $('tpSave').insertAdjacentHTML('beforebegin', '<p>🎭 Анимированные стикеры: кнопка 🎭 рядом с полем сообщения.</p>');
+};
+
+// ---------- отрисовка сообщений ----------
+const renderBeforeRooms = window.renderMessages;
+window.renderMessages = () => {
+  renderBeforeRooms();
+  const area = $('messagesArea'), key = activeChatKey;
+  if (key?.startsWith('telepes:') && !notices.length) {
+    area.innerHTML = '<div class="msg-wrap in"><div class="msg-bubble msg-in">Добро пожаловать в официальный канал TelePes! 🐾</div></div>';
+    return;
+  }
+  const r = activeRoom();
+  (mem.chats[key]?.messages || []).forEach((m, i) => {
+    const wrap = area.children[i], bubble = wrap?.firstElementChild;
+    if (!bubble) return;
+    if (ANIMS.includes(m.sticker)) {
+      const textNode = [...bubble.children].find(c => !c.className);
+      textNode?.classList.add('tp-st', 'tp-' + m.sticker);
+    }
+    if (r?.type === 'group' && m.from !== me)
+      bubble.insertAdjacentHTML('afterbegin', `<div class="tp-author">${escapeHtml(mem.users[m.from]?.name || '...')}</div>`);
+    if (r?.type === 'channel' && r.comments) {
+      const b = document.createElement('button');
+      b.className = 'tp-comment-btn'; b.textContent = '💬 Комментарии';
+      b.onclick = () => openComments(r.id, m.id);
+      wrap.appendChild(b);
+    }
+  });
+  area.scrollTop = area.scrollHeight;
+};
+
+// ---------- список чатов ----------
+const keyOf = el => (el.getAttribute('onclick') || '').match(/openChatByKey\('([^']+)'\)/)?.[1];
+const chatRow = (key, av, title, sub, date, verifiedMark) => `<div class="chat-item" onclick="openChatByKey('${key}')">
+  <div class="chat-avatar avatar-channel">${av}</div><div class="chat-content"><div class="chat-header-line">
+  <div class="chat-title">${escapeHtml(title)}${verifiedMark ? ' <span class="verified-mark">✓</span>' : ''}</div><div class="chat-time">${date}</div></div>
+  <div class="chat-preview">${escapeHtml(sub)}</div></div></div>`;
+const listBeforeRooms = window.renderContactsList;
+window.renderContactsList = () => {
+  listBeforeRooms();
+  if (!me) return;
+  const list = $('chatList'), q = ($('searchInput')?.value || '').trim().toLowerCase();
+  let items = [...list.querySelectorAll('.chat-item')];
+  const make = html => { const t = document.createElement('template'); t.innerHTML = html; return t.content.firstElementChild; };
+  const added = Object.values(rooms).filter(r => !q || r.name.toLowerCase().includes(q) || r.link.includes(q)).map(r => {
+    const last = mem.chats[roomKey(r.id)]?.messages.at(-1);
+    return make(chatRow(roomKey(r.id), renderAvatarHtml(r.avatar, r.name[0]), (r.type === 'group' ? '👥 ' : '📢 ') + r.name,
+      last ? last.text || '📷 Фото' : r.desc, formatDateShort(last?.timestamp || r.createdAt)));
+  });
+  if (!items.some(i => keyOf(i)?.startsWith('telepes:')) && (!q || 'telepes'.includes(q)))
+    added.unshift(make(chatRow('telepes:' + me, '🐾', 'TelePes', 'Официальный канал', '', true)));
+  items = added.concat(items);
+  if (!items.length) return;
+  const all = flags();
+  const archived = items.filter(i => all[keyOf(i)]?.arch);
+  if (!archived.length) showArchive = false;
+  const visible = showArchive ? archived : items.filter(i => !all[keyOf(i)]?.arch);
+  visible.sort((a, b) => (all[keyOf(b)]?.pin || 0) - (all[keyOf(a)]?.pin || 0));
+  visible.forEach(i => {
+    const f = all[keyOf(i)] || {};
+    i.querySelector('.chat-title').insertAdjacentHTML('beforeend', (f.mute ? ' 🔇' : '') + (f.pin ? ' 📌' : ''));
+  });
+  list.replaceChildren(...visible);
+  if (showArchive || archived.length) {
+    const folder = make(`<div class="chat-item"><div class="chat-avatar avatar-fav">${showArchive ? '←' : '🗄'}</div>
+      <div class="chat-content"><div class="chat-title">${showArchive ? 'Назад к чатам' : 'Архив'}</div>
+      <div class="chat-preview">${showArchive ? '' : 'Чатов: ' + archived.length}</div></div></div>`);
+    folder.onclick = () => { showArchive = !showArchive; renderContactsList(); };
+    list.prepend(folder);
+  }
+};
+
+// ---------- меню по долгому нажатию ----------
+function chatMenu(key) {
+  const item = (f, on, off) => `<button class="btn" data-flag="${f}">${hasFlag(key, f) ? off : on}</button>`;
+  tpModal(`<h3>Чат</h3>${item('mute', '🔇 Убрать звук', '🔔 Включить звук')}
+    ${item('arch', '🗄 Убрать в архив', '↩️ Вернуть на главный экран')}${item('pin', '📌 Закрепить', '📌 Открепить')}`);
+  document.querySelectorAll('[data-flag]').forEach(b => b.onclick = () => { $('tpModal').remove(); flipFlag(key, b.dataset.flag); });
+}
+let holdTimer = null, held = false;
+const chatList = $('chatList');
+const hold = key => { clearTimeout(holdTimer); if (held) return; held = true; chatMenu(key); };
+chatList.addEventListener('pointerdown', e => {
+  const item = e.target.closest('.chat-item'), key = item && keyOf(item);
+  held = false; clearTimeout(holdTimer);
+  if (key) holdTimer = setTimeout(() => hold(key), 550);
+});
+['pointerup', 'pointercancel', 'pointerleave', 'scroll'].forEach(n => chatList.addEventListener(n, () => clearTimeout(holdTimer)));
+chatList.addEventListener('contextmenu', e => {
+  const item = e.target.closest('.chat-item'), key = item && keyOf(item);
+  if (key) { e.preventDefault(); hold(key); }
+});
+chatList.addEventListener('click', e => { if (held) { e.stopPropagation(); e.preventDefault(); held = false; } }, true);
+
+// ---------- запуск и вход по ссылке ----------
+async function joinByLink() {
+  const slug = (new URLSearchParams(location.search).get('c') || '').toLowerCase();
+  if (!/^[a-z0-9_]{3,32}$/.test(slug)) return;
+  try {
+    const id = (await get(R('links/' + slug))).val();
+    if (!id) return alert('Ссылка не найдена');
+    const mine = (await get(R(`userRooms/${me}/${id}`))).val();
+    if (!mine) {
+      if (!confirm('Вступить по ссылке?')) return;
+      await set(R(`rooms/${id}/members/${me}`), slug).catch(() => {});
+      await set(R(`userRooms/${me}/${id}`), true);
+    }
+    history.replaceState(null, '', location.pathname);
+    subscribeRoom(id);
+    openWhenReady(id);
+  } catch (e) { alert(e.message); }
+}
+function roomsStart() {
+  listen('userRooms/' + me, v => {
+    const ids = Object.keys(v || {}).filter(safeId);
+    Object.keys(roomSubs).filter(id => !ids.includes(id)).forEach(dropRoom);
+    ids.forEach(subscribeRoom);
+    refresh();
+  });
+  joinByLink();
+}
+
+// ================= изменение и удаление сообщений =================
+const renderBeforeEdit = window.renderMessages;
+window.renderMessages = () => {
+  renderBeforeEdit();
+  const key = activeChatKey, area = $('messagesArea');
+  if (!key || key.startsWith('telepes:')) return;
+  (mem.chats[key]?.messages || []).forEach((m, i) => {
+    const wrap = area.children[i];
+    if (!wrap) return;
+    if (m.edited) wrap.querySelector('.msg-meta')?.insertAdjacentHTML('afterbegin', '<span>изменено </span>');
+    if (reactionPickerMsgId !== m.id || m.from !== me) return;
+    const bar = document.createElement('div');
+    bar.className = 'tp-msg-actions';
+    const path = `${pathFor(key)}/${m.id}`;
+    const button = (label, fn) => {
+      const b = document.createElement('button');
+      b.textContent = label; b.onclick = e => { e.stopPropagation(); fn(path, m); };
+      bar.appendChild(b);
+    };
+    if (m.text && !m.sticker && !m.gift && !m.media) button('✏️ Изменить', editMessage);
+    button('🗑 Удалить', deleteMessage);
+    wrap.appendChild(bar);
+    if (i === area.children.length - 1) area.scrollTop = area.scrollHeight;
+  });
+};
+const closePicker = () => { $('tpModal')?.remove(); reactionPickerMsgId = null; renderMessages(); };
+function editMessage(path, m) {
+  tpModal('<h3>Изменить сообщение</h3><textarea id="eText" class="input-field" rows="4" maxlength="4000"></textarea><button class="btn" id="eSave">Сохранить</button>');
+  $('eText').value = m.text;
+  $('eSave').onclick = async () => {
+    const text = $('eText').value.trim();
+    if (!text) return alert('Сообщение не может быть пустым');
+    try { if (text !== m.text) await update(R(path), { text, edited: true }); closePicker(); }
+    catch (e) { alert('Не получилось. Обновите правила Firebase. ' + e.message); }
+  };
+}
+function deleteMessage(path) {
+  tpModal('<h3>Удалить сообщение у всех?</h3><button class="btn" id="dYes">Удалить</button>');
+  $('dYes').onclick = async () => {
+    try { await remove(R(path)); closePicker(); }
+    catch (e) { alert('Не получилось. Обновите правила Firebase. ' + e.message); }
+  };
+}
+
+// ================= звонки, голосовые, кружки =================
+const APP_VERSION = 'Версия 5 (27.12)';
+document.querySelector('#settingsScreen .settings-section-wrap').insertAdjacentHTML('beforeend',
+  `<div style="text-align:center;color:var(--text-muted);font-size:12px">${APP_VERSION}</div>`);
+
+// TURN-посредник: без него звук часто не проходит через мобильную сеть и VPN
+let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+async function loadTurn() {
+  try {
+    const username = String(Math.floor(Date.now() / 1000) + 86400);
+    const enc = new TextEncoder();
+    const k = await crypto.subtle.importKey('raw', enc.encode('openrelayprojectsecret'), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+    const credential = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(username)))));
+    const host = 'staticauth.openrelay.metered.ca';
+    iceServers = [{ urls: 'stun:stun.l.google.com:19302' },
+      { urls: [`turn:${host}:80`, `turn:${host}:443`, `turn:${host}:443?transport=tcp`], username, credential }];
+  } catch (e) { console.warn(e); }
+}
+loadTurn();
+const peerBefore = window.createPeerConnection;
+window.createPeerConnection = peer => {
+  peerBefore(peer);
+  pc.setConfiguration({ iceServers });
+  pc.addEventListener('connectionstatechange', () => {
+    if (pc?.connectionState === 'failed') $('callStatus').textContent = 'Не удалось соединиться. Попробуйте выключить VPN.';
+  });
+};
+const signalBefore = window.handleIncomingWebRtcSignal;
+window.handleIncomingWebRtcSignal = async data => {
+  await signalBefore(data);
+  if (data.type === 'CALL_OFFER' && pc && pc.connectionState !== 'connected') $('callStatus').textContent = 'Соединение...';
+};
+$('callOverlay').addEventListener('click', () => remoteAudio?.play().catch(() => {}));
+
+// ---------- отправка в любой чат ----------
+async function sendExtra(key, extra) {
+  const msg = { from: me, timestamp: new Date().toISOString(), ...extra };
+  if (key.startsWith('user:')) {
+    const peer = peerOf(key);
+    await update(R('inbox'), { [`${me}/${peer}`]: true, [`${peer}/${me}`]: true });
+  }
+  if (key.startsWith('bot:') && key !== botKey(me)) msg.from = 'bot';
+  await set(push(R(pathFor(key))), msg);
+}
+
+// ---------- запись ----------
+const toDataUrl = blob => new Promise((ok, fail) => {
+  const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = fail; f.readAsDataURL(blob);
+});
+let recording = false;
+async function record(kind) {
+  const key = activeChatKey;
+  if (!key || recording) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return alert('Здесь запись не поддерживается. Откройте сайт в Chrome.');
+  const video = kind === 'video';
+  recording = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { facingMode: 'user', width: 240, height: 240 } : false });
+  } catch (e) { recording = false; return alert(video ? 'Разрешите доступ к камере и микрофону' : 'Разрешите доступ к микрофону'); }
+  const mime = (video ? ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'] : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'])
+    .find(t => MediaRecorder.isTypeSupported(t));
+  const box = document.createElement('div');
+  box.className = 'tp-modal';
+  box.innerHTML = `<div class="tp-box" style="align-items:center">
+    ${video ? '<video class="tp-note" autoplay muted playsinline></video>' : '<div style="font-size:48px">🎤</div>'}
+    <div class="tp-time">0:00</div><button class="btn" data-ok>Готово</button><button class="btn btn-secondary" data-no>Отмена</button></div>`;
+  document.body.appendChild(box);
+  if (video) box.querySelector('video').srcObject = stream;
+
+  const sends = [];
+  let chunks, size, rec, seconds = 0, cancelled = false;
+  const send = parts => sends.push(toDataUrl(new Blob(parts, { type: mime.split(';')[0] }))
+    .then(media => sendExtra(key, { text: video ? '⭕ Видеосообщение' : '🎤 Голосовое сообщение', media, mtype: kind })));
+  const startPart = () => {
+    const parts = []; chunks = parts; size = 0;
+    rec = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 16000, videoBitsPerSecond: 250000 });
+    rec.ondataavailable = e => {
+      parts.push(e.data); size += e.data.size;
+      // база не принимает слишком большие куски: длинное голосовое уходит частями
+      if (!video && size > 6000000 && rec.state === 'recording') { const old = rec; old.onstop = () => send(parts); startPart(); old.stop(); }
+    };
+    rec.start(1000);
+  };
+  startPart();
+
+  const timer = setInterval(() => {
+    seconds++;
+    box.querySelector('.tp-time').textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` + (video ? ' / 1:00' : '');
+    if (video && seconds >= 60) { clearInterval(timer); rec.pause(); }
+  }, 1000);
+  const finish = ok => {
+    cancelled = !ok; clearInterval(timer);
+    const parts = chunks;
+    rec.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      if (cancelled) return;
+      send(parts);
+      try { await Promise.all(sends); } catch (e) { alert('Не отправлено: ' + e.message); }
+    };
+    rec.stop(); box.remove(); recording = false;
+  };
+  box.querySelector('[data-ok]').onclick = () => finish(true);
+  box.querySelector('[data-no]').onclick = () => finish(false);
+}
+$('stickerBtn').insertAdjacentHTML('afterend',
+  '<button class="photo-btn" id="voiceBtn" title="Голосовое">🎤</button><button class="photo-btn" id="noteBtn" title="Кружок">⭕</button>');
+$('voiceBtn').onclick = () => record('audio');
+$('noteBtn').onclick = () => record('video');
+
+// ---------- проигрывание (плееры не пересоздаются при обновлении чата) ----------
+const players = new Map();
+function player(key, m) {
+  const id = key + '/' + m.id;
+  let el = players.get(id);
+  if (el) return el;
+  el = document.createElement(m.mtype === 'video' ? 'video' : 'audio');
+  el.src = m.media; el.preload = 'metadata'; el.playsInline = true;
+  if (m.mtype === 'video') {
+    el.className = 'tp-note';
+    el.onclick = e => { e.stopPropagation(); el.paused ? el.play() : el.pause(); };
+  } else {
+    el.className = 'tp-voice'; el.controls = true;
+    el.onclick = e => e.stopPropagation();
+  }
+  players.set(id, el);
+  return el;
+}
+const renderBeforeMedia = window.renderMessages;
+window.renderMessages = () => {
+  renderBeforeMedia();
+  const key = activeChatKey, area = $('messagesArea');
+  (mem.chats[key]?.messages || []).forEach((m, i) => {
+    const bubble = area.children[i]?.firstElementChild;
+    if (!m.media || !bubble) return;
+    [...bubble.children].find(c => c.tagName === 'DIV' && !c.className)?.replaceWith(player(key, m));
+  });
+  area.scrollTop = area.scrollHeight;
+};
 </script>
 
 </body>
