@@ -1,0 +1,204 @@
+{
+  "rules": {
+    "admins": {
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.val() === '838995'"
+      }
+    },
+    "premium": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && root.child('admins/' + auth.uid).val() === '838995'"
+      }
+    },
+    "perks": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "bot": {
+      ".read": "auth != null && root.child('usernames/roman1').val() === auth.uid",
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || root.child('usernames/roman1').val() === auth.uid)",
+        ".write": "auth != null && (auth.uid === $uid || root.child('usernames/roman1').val() === auth.uid)"
+      }
+    },
+    "users": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        "username": {
+          ".validate": "root.child('usernames/' + newData.val().replace('@', '')).val() === auth.uid"
+        }
+      }
+    },
+    "usernames": {
+      "$name": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))"
+      }
+    },
+    "verified": {
+      ".read": "auth != null",
+      ".write": false
+    },
+    "inbox": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$peer": {
+          ".write": "auth != null && (auth.uid === $uid || auth.uid === $peer)",
+          ".validate": "newData.val() === true"
+        }
+      }
+    },
+    "dm": {
+      "$pair": {
+        ".read": "auth != null && ($pair.beginsWith(auth.uid + '__') || $pair.endsWith('__' + auth.uid))",
+        "$msg": {
+          ".write": "auth != null && ($pair.beginsWith(auth.uid + '__') || $pair.endsWith('__' + auth.uid)) && !data.exists() && newData.child('from').val() === auth.uid",
+          "reactions": {
+            "$emoji": {
+              "$uid": {
+                ".write": "auth != null && auth.uid === $uid && ($pair.beginsWith(auth.uid + '__') || $pair.endsWith('__' + auth.uid)) && root.child('dm/' + $pair + '/' + $msg).exists()"
+              }
+            }
+          },
+          ".validate": "!newData.child('gift').exists() || ($pair.contains(newData.child('to').val()) && !data.exists() && newData.parent().parent().parent().child('gifts/' + newData.child('to').val() + '/' + $msg + '/gift').val() === newData.child('gift').val()) || data.exists()"
+        }
+      }
+    },
+    "fav": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "$msg": {
+          ".validate": "!newData.child('gift').exists() || data.exists() || (newData.child('to').val() === auth.uid && newData.parent().parent().parent().child('gifts/' + newData.child('to').val() + '/' + $msg + '/gift').val() === newData.child('gift').val())"
+        }
+      }
+    },
+    "channels": {
+      ".read": "auth != null",
+      "$ch": {
+        ".write": "auth != null && newData.child('owner').val() === auth.uid && (!data.exists() || data.child('owner').val() === auth.uid)"
+      }
+    },
+    "posts": {
+      "$ch": {
+        ".read": "auth != null",
+        "$msg": {
+          ".write": "auth != null && !data.exists() && root.child('channels/' + $ch + '/owner').val() === auth.uid && newData.child('from').val() === auth.uid",
+          "reactions": {
+            "$emoji": {
+              "$uid": {
+                ".write": "auth != null && auth.uid === $uid && root.child('posts/' + $ch + '/' + $msg).exists()"
+              }
+            }
+          }
+        }
+      }
+    },
+    "signals": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "$id": {
+          ".write": "auth != null && !data.exists() && newData.child('from').val() === auth.uid"
+        }
+      }
+    },
+    "presence": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "adminAuth": {
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.val() === '838995'"
+      }
+    },
+    "wallet": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "stars": {
+          ".write": "(auth != null && root.child('adminAuth/' + auth.uid).val() === '838995' && newData.val() >= (data.exists() ? data.val() : 0) + 10 && newData.val() <= (data.exists() ? data.val() : 0) + 1000000) || (auth != null && auth.uid === $uid && newData.val() >= 0 && newData.val() < (data.exists() ? data.val() : 0))",
+          ".validate": "newData.isNumber()"
+        },
+        "last": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isString()"
+        }
+      }
+    },
+    "notices": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$id": {
+          ".write": "auth != null && root.child('adminAuth/' + auth.uid).val() === '838995' && !data.exists()"
+        }
+      }
+    },
+    "gifts": {
+      "$uid": {
+        ".read": "auth != null",
+        "$gift": {
+          ".write": "auth != null && !data.exists() && newData.child('from').val() === auth.uid && newData.parent().parent().parent().child('wallet/' + auth.uid + '/last').val() === $gift && newData.parent().parent().parent().child('wallet/' + auth.uid + '/stars').val() === root.child('wallet/' + auth.uid + '/stars').val() - newData.child('price').val()",
+          ".validate": "(newData.child('gift').val() === 'bear' && newData.child('price').val() === 50) || (newData.child('gift').val() === 'heart' && newData.child('price').val() === 15) || (newData.child('gift').val() === 'box' && newData.child('price').val() === 25) || (newData.child('gift').val() === 'rose' && newData.child('price').val() === 25) || (newData.child('gift').val() === 'cake' && newData.child('price').val() === 50) || (newData.child('gift').val() === 'flowers' && newData.child('price').val() === 50) || (newData.child('gift').val() === 'rocket' && newData.child('price').val() === 50) || (newData.child('gift').val() === 'cup' && newData.child('price').val() === 100) || (newData.child('gift').val() === 'ring' && newData.child('price').val() === 100) || (newData.child('gift').val() === 'diamond' && newData.child('price').val() === 100) || (newData.child('gift').val() === 'champagne' && newData.child('price').val() === 50) || (newData.child('gift').val() === 'santa' && newData.child('price').val() === 483) || (newData.child('gift').val() === 'cocoa' && newData.child('price').val() === 338) || (newData.child('gift').val() === 'sparkler' && newData.child('price').val() === 338) || (newData.child('gift').val() === 'candy' && newData.child('price').val() === 338) || (newData.child('gift').val() === 'sock' && newData.child('price').val() === 338) || (newData.child('gift').val() === 'cookie' && newData.child('price').val() === 338) || (newData.child('gift').val() === 'bells' && newData.child('price').val() === 627) || (newData.child('gift').val() === 'love' && newData.child('price').val() === 338) || (newData.child('gift').val() === 'tree' && newData.child('price').val() === 338) || (newData.child('gift').val() === 'globe' && newData.child('price').val() === 483)"
+        }
+      }
+    },
+    "rooms": {
+      "$id": {
+        ".read": "auth != null && data.child('members/' + auth.uid).exists()",
+        ".write": "auth != null && newData.child('owner').val() === auth.uid && (!data.exists() || data.child('owner').val() === auth.uid)",
+        "members": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && root.child('links/' + newData.val()).val() === $id"
+          }
+        }
+      }
+    },
+    "userRooms": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$id": {
+          ".write": "auth != null && (auth.uid === $uid || root.child('rooms/' + $id + '/owner').val() === auth.uid)"
+        }
+      }
+    },
+    "links": {
+      "$slug": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && root.child('rooms/' + newData.val() + '/owner').val() === auth.uid) || (data.exists() && !newData.exists() && root.child('rooms/' + data.val() + '/owner').val() === auth.uid))"
+      }
+    },
+    "roomMsgs": {
+      "$id": {
+        ".read": "auth != null && root.child('rooms/' + $id + '/members/' + auth.uid).exists()",
+        "$msg": {
+          ".write": "auth != null && root.child('rooms/' + $id + '/members/' + auth.uid).exists() && !data.exists() && newData.child('from').val() === auth.uid && (root.child('rooms/' + $id + '/type').val() === 'group' || root.child('rooms/' + $id + '/owner').val() === auth.uid)",
+          "reactions": {
+            "$emoji": {
+              "$uid": {
+                ".write": "auth != null && root.child('rooms/' + $id + '/members/' + auth.uid).exists() && auth.uid === $uid && root.child('roomMsgs/' + $id + '/' + $msg).exists()"
+              }
+            }
+          }
+        }
+      }
+    },
+    "roomComments": {
+      "$id": {
+        ".read": "auth != null && root.child('rooms/' + $id + '/members/' + auth.uid).exists()",
+        "$post": {
+          "$c": {
+            ".write": "auth != null && root.child('rooms/' + $id + '/members/' + auth.uid).exists() && root.child('rooms/' + $id + '/comments').val() === true && !data.exists() && newData.child('from').val() === auth.uid"
+          }
+        }
+      }
+    }
+  }
+}
